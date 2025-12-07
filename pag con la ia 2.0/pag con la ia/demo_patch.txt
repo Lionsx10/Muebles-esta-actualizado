@@ -1,0 +1,1 @@
+This is a demo patch to verify apply_patch works.
