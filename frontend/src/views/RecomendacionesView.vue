@@ -4,8 +4,6 @@ import { nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import api from '@/services/api'
-import * as THREE from 'three'
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
@@ -116,6 +114,20 @@ const validateForm = () => {
     isValid = false
   }
 
+  // Validar dimensiones
+  if (!form.dimensiones.largo || Number(form.dimensiones.largo) <= 0) {
+    errors.general = 'Las dimensiones deben ser mayores a 0'
+    isValid = false
+  }
+  if (!form.dimensiones.ancho || Number(form.dimensiones.ancho) <= 0) {
+    errors.general = 'Las dimensiones deben ser mayores a 0'
+    isValid = false
+  }
+  if (!form.dimensiones.altura || Number(form.dimensiones.altura) <= 0) {
+    errors.general = 'Las dimensiones deben ser mayores a 0'
+    isValid = false
+  }
+
   // Validaciones para nuevos campos
   const p = Number(form.especificaciones.puertas || 0)
   const c = Number(form.especificaciones.cajones || 0)
@@ -149,6 +161,20 @@ const mapFormToIARequest = () => {
     form.materiales && form.materiales.length > 0 ? form.materiales : ['Madera']
 
   return {
+    // Campos requeridos por el backend (Joi Schema)
+    medidas: {
+      largo: dimensiones.largo,
+      ancho: dimensiones.ancho,
+      alto: dimensiones.altura,
+      unidad: 'cm'
+    },
+    material: materiales[0] || 'Madera',
+    color: colores[0] || 'Blanco',
+    descripcion_adicional: form.descripcion || '',
+    tipo_mueble: form.tipoEspacio || 'Mueble',
+    presupuesto_estimado: form.presupuestoMaximo ? Number(form.presupuestoMaximo) : undefined,
+
+    // Campos originales usados por el frontend
     tipoEspacio: form.tipoEspacio || '',
     dimensiones,
     estilo,
@@ -169,6 +195,69 @@ const mapFormToIARequest = () => {
   }
 }
 
+const isGeneratingImage = ref(false)
+const imageGenerationStatus = ref('')
+
+// Polling de imagen
+const pollImageStatus = async (requestId) => {
+  console.log('Iniciando polling para ID:', requestId);
+  isGeneratingImage.value = true
+  imageGenerationStatus.value = 'Iniciando generación...'
+  
+  const poll = async () => {
+    try {
+      console.log('Consultando estado imagen:', requestId);
+      const response = await api.get(`/recomendaciones/estado-imagen/${requestId}`)
+      const status = response.data
+      console.log('Estado recibido:', status);
+      
+      if (status.done) {
+        if (status.image_url) {
+          console.log('Imagen generada:', status.image_url);
+          currentRecommendation.value.imagen_generada_url = status.image_url
+          imageGenerationStatus.value = '¡Imagen generada!'
+        } else {
+          console.warn('Proceso terminado pero sin URL de imagen');
+          imageGenerationStatus.value = 'No se pudo generar la imagen.'
+        }
+        isGeneratingImage.value = false
+      } else {
+        // Actualizar estado
+        if (status.processing) {
+          imageGenerationStatus.value = 'Procesando imagen...'
+        } else if (status.wait_time) {
+          imageGenerationStatus.value = `En cola (espera aprox: ${status.wait_time}s)...`
+        } else {
+          imageGenerationStatus.value = `En cola (posición: ${status.queue_position})...`
+        }
+        
+        // Continuar polling
+        setTimeout(poll, 2000)
+      }
+    } catch (error) {
+      console.error('Error polling image:', error)
+      // No detener polling inmediatamente por un error de red transitorio, 
+      // pero si es 404 o 400, detener.
+      if (error.response && (error.response.status === 404 || error.response.status === 400)) {
+         // Verificar si es un error real o si la imagen ya se generó y el ID expiró
+         if (currentRecommendation.value.imagen_generada_url) {
+             console.log('Error ignorado: La imagen ya se generó correctamente.');
+             isGeneratingImage.value = false;
+         } else {
+             imageGenerationStatus.value = 'Error: Solicitud no encontrada.'
+             isGeneratingImage.value = false
+         }
+      } else {
+         // Reintentar en 5s si es error de conexión
+         setTimeout(poll, 5000) 
+      }
+    }
+  }
+  
+  // Iniciar primer poll
+  setTimeout(poll, 2000)
+}
+
 const generateRecommendation = async () => {
   if (!validateForm()) {
     return
@@ -179,49 +268,47 @@ const generateRecommendation = async () => {
 
   try {
     const payload = mapFormToIARequest()
-    const response = await api.post('/recomendaciones/generar', payload)
-    currentRecommendation.value = response.data
 
-    // Intentar generar un modelo 3D externo (GLTF) si hay proveedor disponible
-    const materialPrimario =
-      payload.materiales && payload.materiales[0]
-        ? payload.materiales[0]
-        : 'Madera'
-    const colorPrimario =
-      payload.colores && payload.colores[0] ? payload.colores[0] : 'Blanco'
-    const medidasCm = {
-      largo: Number(payload.dimensiones.largo || 0) * 100,
-      ancho: Number(payload.dimensiones.ancho || 0) * 100,
-      alto: Number(payload.dimensiones.altura || 0) * 100,
-      unidad: 'cm',
-    }
-    const modeloPayload = {
-      tipoEspacio: payload.tipoEspacio,
-      medidas: medidasCm,
-      material: materialPrimario,
-      color: colorPrimario,
+    // Preparar payload exclusivo para la API (filtrando campos extra)
+    const apiPayload = {
+      medidas: payload.medidas,
+      material: payload.materiales, // Enviar array
+      color: payload.colores,       // Enviar array
       estilo: payload.estilo,
-      especificaciones: payload.especificaciones,
-      presupuesto_maximo: payload.presupuesto_maximo || null,
-      descripcion: payload.descripcion || '',
+      tipo_mueble: payload.tipo_mueble,
+      presupuesto_estimado: payload.presupuesto_estimado,
+      descripcion_adicional: payload.descripcion_adicional || undefined,
+      especificaciones: payload.especificaciones, // Enviar especificaciones
     }
-    try {
-      const modeloResp = await api.post('/modelos/generar', modeloPayload)
-      if (
-        modeloResp.data?.success &&
-        modeloResp.data?.modelo_3d?.tipo === 'gltf_url'
-      ) {
-        currentRecommendation.value.modelo_3d = modeloResp.data.modelo_3d
-      }
-    } catch (e) {
-      // Si no hay proveedor externo o falla, seguimos con el modelo paramétrico de la recomendación
-      console.warn('Generación GLTF externa no disponible:', e?.message || e)
+
+    const response = await api.post('/recomendaciones/ia', apiPayload)
+    
+    console.log('Respuesta completa API:', response.data);
+
+    // La respuesta del backend viene envuelta en { message, recomendacion: {...}, horde_request_id }
+    // Desempaquetamos la recomendación para que la vista pueda acceder a sus propiedades
+    currentRecommendation.value = response.data.recomendacion || response.data
+
+    // Asegurar que prompt_used esté disponible en currentRecommendation
+    if (!currentRecommendation.value.prompt_used && response.data.recomendacion && response.data.recomendacion.prompt_used) {
+        currentRecommendation.value.prompt_used = response.data.recomendacion.prompt_used;
     }
-    // Asegurar que el contenedor exista antes de inicializar Three.js
-    await nextTick()
-    if (currentRecommendation.value?.modelo_3d) {
-      initThreeViewer(currentRecommendation.value.modelo_3d)
+
+    // Si hay un ID de solicitud de imagen (en nivel superior o dentro de la recomendación), iniciar polling
+    const requestId = response.data.horde_request_id || (response.data.recomendacion && response.data.recomendacion.horde_request_id)
+    
+    console.log('Horde Request ID encontrado:', requestId);
+    console.log('Prompt Used:', currentRecommendation.value.prompt_used);
+
+    if (requestId) {
+      // Forzar estado de carga visualmente inmediato
+      isGeneratingImage.value = true;
+      imageGenerationStatus.value = 'Iniciando generación...';
+      pollImageStatus(requestId)
+    } else {
+        console.warn('No se recibió horde_request_id, no se iniciará polling de imagen.');
     }
+
     toast.success('¡Recomendación generada exitosamente!')
 
     // Recargar historial
@@ -323,11 +410,6 @@ const loadRecommendation = async recommendation => {
   try {
     const response = await api.get(`/recomendaciones/${recommendation.id}`)
     currentRecommendation.value = response.data
-    // Inicializar el visor 3D tras renderizar el contenedor
-    await nextTick()
-    if (currentRecommendation.value?.modelo_3d) {
-      initThreeViewer(currentRecommendation.value.modelo_3d)
-    }
   } catch (error) {
     console.error('Error cargando recomendación:', error)
     toast.error('Error al cargar la recomendación')
@@ -387,254 +469,6 @@ onMounted(() => {
     isLoadingHistory.value = false
   }
 })
-
-// --- THREE.JS VIEWER ---
-const threeContainer = ref(null)
-let renderer, scene, camera, cube
-let meshes = []
-
-const disposeThree = () => {
-  if (renderer) {
-    renderer.dispose()
-    renderer = null
-  }
-  // Limpiar geometrías y materiales
-  if (scene) {
-    meshes.forEach(m => {
-      if (m.geometry) m.geometry.dispose()
-      if (m.material) m.material.dispose()
-      scene.remove(m)
-    })
-    meshes = []
-    // Eliminar cualquier hijo restante
-    while (scene.children?.length) {
-      scene.remove(scene.children[0])
-    }
-  }
-  scene = null
-  camera = null
-  cube = null
-}
-
-const initThreeViewer = modelo3d => {
-  if (!threeContainer.value || !modelo3d) return
-
-  // Limpiar instancia previa
-  disposeThree()
-
-  const width = threeContainer.value.clientWidth || 600
-  const height = threeContainer.value.clientHeight || 300
-
-  scene = new THREE.Scene()
-  camera = new THREE.PerspectiveCamera(60, width / height, 0.1, 100)
-  camera.position.set(2, 2, 3)
-  // Asegurar que la cámara apunte al origen donde colocamos las geometrías
-  camera.lookAt(new THREE.Vector3(0, 0, 0))
-
-  renderer = new THREE.WebGLRenderer({ antialias: true })
-  renderer.setSize(width, height)
-  renderer.setPixelRatio(window.devicePixelRatio)
-  renderer.setClearColor(0xf8fafc, 1) // fondo claro para contraste con grid
-  threeContainer.value.innerHTML = ''
-  threeContainer.value.appendChild(renderer.domElement)
-
-  const dims = modelo3d.dimensiones_cm || {}
-  const sx = Math.max(0.01, (dims.largo_cm || 50) / 100)
-  const sy = Math.max(0.01, (dims.alto_cm || 50) / 100)
-  const sz = Math.max(0.01, (dims.ancho_cm || 50) / 100)
-
-  // Si viene un modelo externo GLTF, cargarlo y salir
-  const isGLTF =
-    modelo3d.tipo === 'gltf_url' && (modelo3d.gltf_url || modelo3d.url)
-  if (isGLTF) {
-    const loader = new GLTFLoader()
-    const url = modelo3d.gltf_url || modelo3d.url
-    loader.load(
-      url,
-      gltf => {
-        const root = gltf.scene || gltf.scenes?.[0]
-        if (root) {
-          scene.add(root)
-          meshes.push(root)
-        }
-        const ambient = new THREE.AmbientLight(0xffffff, 0.6)
-        scene.add(ambient)
-        const directional = new THREE.DirectionalLight(0xffffff, 0.8)
-        directional.position.set(5, 10, 7)
-        scene.add(directional)
-        renderer.render(scene, camera)
-      },
-      undefined,
-      err => {
-        console.error('Error cargando GLTF:', err)
-        // Fallback: render simple box con dimensiones
-        const geometry = new THREE.BoxGeometry(sx, sy, sz)
-        const material = new THREE.MeshStandardMaterial({
-          color: modelo3d.color_hex || '#888888',
-        })
-        const box = new THREE.Mesh(geometry, material)
-        scene.add(box)
-        meshes.push(box)
-        const ambient = new THREE.AmbientLight(0xffffff, 0.6)
-        scene.add(ambient)
-        const directional = new THREE.DirectionalLight(0xffffff, 0.8)
-        directional.position.set(5, 10, 7)
-        scene.add(directional)
-        renderer.render(scene, camera)
-      }
-    )
-    return
-  }
-
-  // Utilidad: crear mesh según tipo de componente
-  const createMeshForComponent = (cmp, defaultColor) => {
-    const mw = Math.max(0.01, (cmp.ancho_cm || 60) / 100)
-    const mh = Math.max(0.01, (cmp.alto_cm || 90) / 100)
-    const md = Math.max(0.01, (cmp.fondo_cm || 60) / 100)
-    const color = cmp.color_hex || defaultColor || '#888888'
-    let geometry
-    let material
-
-    if (cmp.tipo === 'barra_colgar') {
-      // Cilindro horizontal
-      const radius = Math.max(0.005, md / 2)
-      geometry = new THREE.CylinderGeometry(radius, radius, mw, 16)
-      material = new THREE.MeshStandardMaterial({
-        color,
-        metalness: 0.8,
-        roughness: 0.2,
-      })
-      const mesh = new THREE.Mesh(geometry, material)
-      // Rotar para que quede horizontal (eje X)
-      mesh.rotation.z = Math.PI / 2
-      return mesh
-    }
-
-    // Puerta fina, repisa fina: box con profundidad/alto delgados
-    if (cmp.tipo === 'puerta') {
-      geometry = new THREE.BoxGeometry(mw, mh, Math.min(md, 0.04))
-    } else if (cmp.tipo === 'repisa') {
-      geometry = new THREE.BoxGeometry(mw, Math.min(mh, 0.03), md)
-    } else if (
-      cmp.tipo === 'panel_lateral_izquierdo' ||
-      cmp.tipo === 'panel_lateral_derecho' ||
-      cmp.tipo === 'divisor_central'
-    ) {
-      geometry = new THREE.BoxGeometry(Math.min(mw, 0.05), mh, md)
-    } else {
-      // cajón y otros por defecto
-      geometry = new THREE.BoxGeometry(mw, mh, md)
-    }
-    material = new THREE.MeshStandardMaterial({ color })
-    return new THREE.Mesh(geometry, material)
-  }
-
-  // Soporte para sets de cocina con múltiples módulos
-  if (
-    modelo3d.tipo === 'kitchen_set' &&
-    Array.isArray(modelo3d.modules) &&
-    modelo3d.modules.length
-  ) {
-    const defaultColor = modelo3d.color_hex || '#888888'
-    modelo3d.modules.forEach(mod => {
-      const mw = Math.max(0.01, (mod.ancho_cm || 60) / 100)
-      const mh = Math.max(0.01, (mod.alto_cm || 90) / 100)
-      const md = Math.max(0.01, (mod.fondo_cm || 60) / 100)
-      const geometry = new THREE.BoxGeometry(mw, mh, md)
-      const mesh = new THREE.Mesh(
-        geometry,
-        new THREE.MeshStandardMaterial({ color: mod.color_hex || defaultColor })
-      )
-      const px = (mod.posicion_cm?.x || 0) / 100
-      const py = (mod.posicion_cm?.y || mh / 2) / 100
-      const pz = (mod.posicion_cm?.z || 0) / 100
-      mesh.position.set(px - sx / 2, py - sy / 2, pz)
-      scene.add(mesh)
-      meshes.push(mesh)
-    })
-
-    // Renderizar componentes adicionales del conjunto (puertas/cajones)
-    if (Array.isArray(modelo3d.components)) {
-      modelo3d.components.forEach(cmp => {
-        const mesh = createMeshForComponent(cmp, defaultColor)
-        const px = (cmp.posicion_cm?.x || 0) / 100
-        const py = (cmp.posicion_cm?.y || 0) / 100
-        const pz = (cmp.posicion_cm?.z || 0) / 100
-        mesh.position.set(px - sx / 2, py - sy / 2, pz)
-        scene.add(mesh)
-        meshes.push(mesh)
-      })
-    }
-  } else if (
-    modelo3d.tipo === 'component_set' &&
-    Array.isArray(modelo3d.components) &&
-    modelo3d.components.length
-  ) {
-    const defaultColor = modelo3d.color_hex || '#888888'
-    modelo3d.components.forEach(cmp => {
-      const mesh = createMeshForComponent(cmp, defaultColor)
-      const px = (cmp.posicion_cm?.x || 0) / 100
-      const py = (cmp.posicion_cm?.y || 0) / 100
-      const pz = (cmp.posicion_cm?.z || 0) / 100
-      mesh.position.set(px - sx / 2, py - sy / 2, pz)
-      scene.add(mesh)
-      meshes.push(mesh)
-    })
-  } else {
-    const geometry = new THREE.BoxGeometry(sx, sy, sz)
-    const material = new THREE.MeshStandardMaterial({
-      color: modelo3d.color_hex || '#888888',
-    })
-    cube = new THREE.Mesh(geometry, material)
-    scene.add(cube)
-    meshes.push(cube)
-  }
-
-  const ambient = new THREE.AmbientLight(0xffffff, 0.6)
-  scene.add(ambient)
-  const directional = new THREE.DirectionalLight(0xffffff, 0.8)
-  directional.position.set(5, 10, 7)
-  scene.add(directional)
-
-  const grid = new THREE.GridHelper(4, 8)
-  scene.add(grid)
-
-  const animate = () => {
-    if (!renderer) return
-    // Animar suavemente todos los meshes
-    meshes.forEach(m => {
-      m.rotation.y += 0.01
-    })
-    renderer.render(scene, camera)
-    requestAnimationFrame(animate)
-  }
-
-  animate()
-
-  // Redimensionar el lienzo al tamaño del contenedor
-  const onResize = () => {
-    if (!threeContainer.value || !renderer || !camera) return
-    const w = threeContainer.value.clientWidth || width
-    const h = threeContainer.value.clientHeight || height
-    renderer.setSize(w, h)
-    camera.aspect = w / h
-    camera.updateProjectionMatrix()
-  }
-  window.addEventListener('resize', onResize)
-}
-
-watch(
-  () => currentRecommendation.value?.modelo_3d,
-  modelo => {
-    if (modelo) {
-      // Ejecutar tras el ciclo de render para asegurar que el ref exista
-      nextTick(() => initThreeViewer(modelo))
-    } else {
-      disposeThree()
-    }
-  },
-  { flush: 'post' }
-)
 </script>
 
 <template>
@@ -1094,47 +928,7 @@ class="card mb-8">
           </div>
         </div>
 
-        <!-- Imagen generada -->
-        <div
-          v-if="
-            currentRecommendation.imagen_generada_url ||
-            currentRecommendation.imagen_url
-          "
-          class="mb-6"
-        >
-          <h4 class="text-md font-medium text-gray-900 mb-4">
-            Visualización del Espacio
-          </h4>
-          <div class="rounded-lg overflow-hidden">
-            <img
-              :src="
-                currentRecommendation.imagen_generada_url ||
-                currentRecommendation.imagen_url ||
-                'https://via.placeholder.com/600x400/cccccc/000000?text=Vista+IA'
-              "
-              alt="Visualización del espacio recomendado"
-              class="w-full h-64 object-cover"
-            />
-          </div>
-        </div>
 
-        <!-- Visor 3D -->
-        <div v-if="currentRecommendation.modelo_3d"
-class="mb-6">
-          <h4 class="text-md font-medium text-gray-900 mb-4">
-            Modelo 3D (prototipo)
-          </h4>
-          <div
-            ref="threeContainer"
-            class="w-full h-64 border border-gray-200 rounded-lg overflow-hidden"
-          />
-          <p class="text-xs text-gray-500 mt-2">
-            Dimensiones (cm):
-            {{ currentRecommendation.modelo_3d.dimensiones_cm.largo_cm }} x
-            {{ currentRecommendation.modelo_3d.dimensiones_cm.ancho_cm }} x
-            {{ currentRecommendation.modelo_3d.dimensiones_cm.alto_cm }}
-          </p>
-        </div>
 
         <!-- Detalles adicionales -->
         <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -1165,6 +959,56 @@ class="mb-6">
               }}
             </p>
           </div>
+        </div>
+
+        <!-- Imagen Generada por IA -->
+        <div v-if="isGeneratingImage || currentRecommendation.imagen_generada_url" class="mt-6">
+          <h4 class="text-sm font-medium text-gray-900 mb-2">Visualización IA</h4>
+          
+          <div v-if="isGeneratingImage" class="bg-white rounded-lg p-8 flex flex-col items-center justify-center h-80 border border-gray-200 shadow-sm relative overflow-hidden">
+             <!-- Fondo animado sutil -->
+             <div class="absolute inset-0 bg-gradient-to-r from-transparent via-gray-50 to-transparent opacity-50 animate-pulse"></div>
+             
+             <!-- Icono animado central -->
+             <div class="relative z-10 mb-4">
+                <div class="animate-spin rounded-full h-12 w-12 border-4 border-indigo-100 border-t-indigo-600"></div>
+             </div>
+             
+             <!-- Texto de estado -->
+             <h5 class="relative z-10 text-lg font-semibold text-gray-800 mb-2">Generando tu diseño...</h5>
+             <p class="relative z-10 text-sm text-gray-600 font-medium bg-gray-100 px-3 py-1 rounded-full">{{ imageGenerationStatus }}</p>
+             <p class="relative z-10 text-xs text-gray-500 mt-4 max-w-xs text-center">La IA está imaginando tu mueble basándose en tus preferencias. Esto puede tomar unos segundos.</p>
+          </div>
+          
+          <div v-else-if="currentRecommendation.imagen_generada_url" class="rounded-lg overflow-hidden shadow-lg border border-gray-200 group">
+            <div class="relative aspect-video">
+                <img 
+                  :src="currentRecommendation.imagen_generada_url" 
+                  alt="Diseño generado por IA" 
+                  class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700"
+                />
+                <div class="absolute inset-0 bg-gradient-to-t from-black/50 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-end">
+                    <p class="text-white text-sm p-4 font-medium">Diseño generado exclusivamente para ti</p>
+                </div>
+            </div>
+            <div class="p-3 bg-gray-50 flex justify-between items-center border-t border-gray-200">
+              <span class="text-xs text-gray-500 flex items-center">
+                <svg class="w-3 h-3 mr-1" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M12.316 3.051a1 1 0 01.633 1.265l-4 12a1 1 0 11-1.898-.632l4-12a1 1 0 011.265-.633zM5.707 6.293a1 1 0 010 1.414L3.414 10l2.293 2.293a1 1 0 11-1.414 1.414l-3-3a1 1 0 010-1.414l3-3a1 1 0 011.414 0zm8.586 0a1 1 0 011.414 0l3 3a1 1 0 010 1.414l-3 3a1 1 0 11-1.414-1.414L16.586 10l-2.293-2.293a1 1 0 010-1.414z" clip-rule="evenodd"></path></svg>
+                Stable Horde AI
+              </span>
+              <a :href="currentRecommendation.imagen_generada_url" target="_blank" class="text-indigo-600 hover:text-indigo-800 text-xs font-semibold cursor-pointer">
+                Ver tamaño completo
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <!-- Prompt de IA -->
+        <div v-if="currentRecommendation.prompt_used" class="mt-6 p-4 bg-gray-50 rounded-lg border border-gray-200">
+          <h4 class="text-sm font-medium text-gray-900 mb-2">Prompt utilizado para la IA</h4>
+          <p class="text-xs text-gray-600 font-mono bg-white p-3 rounded border border-gray-100 overflow-x-auto">
+            {{ currentRecommendation.prompt_used }}
+          </p>
         </div>
 
         <!-- Acciones -->

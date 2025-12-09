@@ -555,4 +555,14 @@ router.post('/admin/login', asyncHandler(async (req, res) => {
   }
 }));
 
+// Generar token de prueba (SOLO DESARROLLO)
+router.get('/test-token', (req, res) => {
+  const token = generarToken({
+    id: 999,
+    correo: 'test@example.com',
+    rol: 'cliente'
+  });
+  res.json({ token });
+});
+
 module.exports = router;

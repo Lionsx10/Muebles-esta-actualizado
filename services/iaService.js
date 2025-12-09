@@ -414,7 +414,9 @@ Estilo: ${estilo}`;
       'vidrio': ['Vidrio templado', 'Cristal', 'Acrílico']
     };
 
-    const materialBase = materialPrincipal.toLowerCase();
+    const materialCheck = Array.isArray(materialPrincipal) ? materialPrincipal[0] : materialPrincipal;
+    const materialBase = (materialCheck || '').toLowerCase();
+    
     for (const [categoria, materiales] of Object.entries(compatibilidades)) {
       if (materialBase.includes(categoria)) {
         return materiales;
@@ -433,7 +435,9 @@ Estilo: ${estilo}`;
       'azul': ['Blanco', 'Gris', 'Naranja']
     };
 
-    const colorBase = colorPrincipal.toLowerCase();
+    const colorCheck = Array.isArray(colorPrincipal) ? colorPrincipal[0] : colorPrincipal;
+    const colorBase = (colorCheck || '').toLowerCase();
+    
     for (const [color, complementos] of Object.entries(complementarios)) {
       if (colorBase.includes(color)) {
         return complementos;
@@ -479,8 +483,11 @@ Estilo: ${estilo}`;
     };
 
     let precioBase = 500; // Precio mínimo
+    const materialCheck = Array.isArray(material) ? material[0] : material;
+    const materialBase = (materialCheck || '').toLowerCase();
+
     const materialKey = Object.keys(precioBasePorM3).find(key => 
-      material.toLowerCase().includes(key)
+      materialBase.includes(key)
     );
 
     if (materialKey) {
@@ -522,8 +529,11 @@ Estilo: ${estilo}`;
       'plastico': 0.9
     };
 
+    const materialCheck = Array.isArray(material) ? material[0] : material;
+    const materialBase = (materialCheck || '').toLowerCase();
+
     const materialKey = Object.keys(densidades).find(key => 
-      material.toLowerCase().includes(key)
+      materialBase.includes(key)
     );
 
     const densidad = materialKey ? densidades[materialKey] : 0.8;
@@ -535,12 +545,15 @@ Estilo: ${estilo}`;
   generarTextoRecomendacion(parametros, tipoRecomendado, materialesCompatibles) {
     const { medidas, material, color, estilo } = parametros;
     
+    const materialStr = Array.isArray(material) ? material.join(', ') : material;
+    const colorStr = Array.isArray(color) ? color.join(', ').toLowerCase() : color.toLowerCase();
+
     return `Recomendación para ${tipoRecomendado} personalizado:
 
 Basándome en las especificaciones proporcionadas (${medidas.largo}x${medidas.ancho}x${medidas.alto} ${medidas.unidad}), recomiendo un diseño ${estilo.toLowerCase()} que combine funcionalidad y estética.
 
 CARACTERÍSTICAS PRINCIPALES:
-• Material principal: ${material} con acabado en ${color.toLowerCase()}
+• Material principal: ${materialStr} con acabado en ${colorStr}
 • Estilo: ${estilo} con líneas limpias y proporciones equilibradas
 • Dimensiones optimizadas para el espacio disponible
 
@@ -561,7 +574,9 @@ Este diseño combina la elegancia del estilo ${estilo} con la practicidad modern
     // En un entorno real, aquí se generaría una imagen con IA
     const { tipo_mueble, estilo, color } = parametros;
     const baseUrl = 'https://via.placeholder.com/400x300';
-    const colorHex = this.colorAHex(color);
+    
+    const colorCheck = Array.isArray(color) ? color[0] : color;
+    const colorHex = this.colorAHex(colorCheck);
     
     return `${baseUrl}/${colorHex}/FFFFFF?text=${encodeURIComponent(tipo_mueble || 'Mueble')}+${encodeURIComponent(estilo)}`;
   }
@@ -578,8 +593,11 @@ Este diseño combina la elegancia del estilo ${estilo} con la practicidad modern
       'amarillo': 'FFFF00'
     };
 
+    const colorCheck = Array.isArray(nombreColor) ? nombreColor[0] : nombreColor;
+    const colorBase = (colorCheck || '').toLowerCase();
+
     const colorKey = Object.keys(colores).find(key => 
-      nombreColor.toLowerCase().includes(key)
+      colorBase.includes(key)
     );
 
     return colorKey ? colores[colorKey] : '808080';
@@ -587,8 +605,11 @@ Este diseño combina la elegancia del estilo ${estilo} con la practicidad modern
 
   generarModelo3D(parametros) {
     const { medidas, material, color, tipo_mueble } = parametros;
-    const colorHex = `#${this.colorAHex(color)}`;
+    const colorCheck = Array.isArray(color) ? color[0] : color;
+    const colorHex = `#${this.colorAHex(colorCheck)}`;
     const dimensionFactor = medidas.unidad === 'm' ? 100 : (medidas.unidad === 'mm' ? 0.1 : 1);
+
+    const materialCheck = Array.isArray(material) ? material[0] : material;
 
     const dimsCm = {
       largo_cm: Math.max(1, Math.round(medidas.largo * dimensionFactor)),
@@ -622,7 +643,7 @@ Este diseño combina la elegancia del estilo ${estilo} con la practicidad modern
           alto_cm: baseAlto,
           fondo_cm: baseFondo,
           posicion_cm: { x, y: baseAlto / 2, z: 0 },
-          material,
+          material: materialCheck,
           color_hex: colorHex
         });
 
@@ -635,7 +656,7 @@ Este diseño combina la elegancia del estilo ${estilo} con la practicidad modern
             alto_cm: supAlto,
             fondo_cm: supFondo,
             posicion_cm: { x, y: ySup, z: 0 },
-            material,
+            material: materialCheck,
             color_hex: colorHex
           });
         }
